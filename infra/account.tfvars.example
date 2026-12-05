@@ -1,0 +1,7 @@
+project_id       = "PROJECT_UUID"
+image_id         = "UBUNTU_22_04_IMAGE_UUID"
+vm_flavor        = "FLAVOR_NAME"
+db_flavor        = "MYSQL_FLAVOR_NAME"
+ssh_public_key   = "ssh-ed25519 YOUR_PUBLIC_KEY"
+admin_cidr       = "203.0.113.10/32"
+external_network = "ext-net"

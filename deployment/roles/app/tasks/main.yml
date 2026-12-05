@@ -1,0 +1,72 @@
+---
+- name: Install application prerequisites
+  ansible.builtin.apt:
+    name: [git, python3-venv, python3-pip, ca-certificates]
+    state: present
+    update_cache: true
+
+- name: Create restricted application account
+  ansible.builtin.user:
+    name: service-board
+    system: true
+    create_home: false
+    shell: /usr/sbin/nologin
+
+- name: Clone pinned simple-webapp-flask upstream
+  ansible.builtin.git:
+    repo: https://github.com/mmumshad/simple-webapp-flask.git
+    dest: /opt/service-board
+    version: 9cbf47d743437b09750fcb16548a382d2a3e37c1
+    force: true
+  notify: Restart service board
+
+- name: Deploy Ushakova application extension
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../service/"
+    dest: /opt/service-board/
+    owner: root
+    group: root
+    mode: preserve
+  notify: Restart service board
+
+- name: Install Python dependencies
+  ansible.builtin.pip:
+    requirements: /opt/service-board/requirements.txt
+    virtualenv: /opt/service-board/venv
+    virtualenv_command: python3 -m venv
+  notify: Restart service board
+
+- name: Store database connection settings
+  ansible.builtin.template:
+    src: board.env.j2
+    dest: /etc/service-board.env
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  notify: Restart service board
+
+- name: Install the Flask systemd unit
+  ansible.builtin.copy:
+    src: service-board.service
+    dest: /etc/systemd/system/service-board.service
+    mode: '0644'
+  notify: Restart service board
+
+- name: Enable the application
+  ansible.builtin.systemd_service:
+    name: service-board
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Apply application changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for Flask and MySQL readiness
+  ansible.builtin.uri:
+    url: http://127.0.0.1/health
+  register: board_health
+  until: board_health.status == 200
+  retries: 12
+  delay: 5

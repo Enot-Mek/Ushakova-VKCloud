@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew Ushakova Let's Encrypt IP certificate
+After=network-online.target haproxy.service service-board-acme.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ushakova-certbot/bin/certbot renew --cert-name ushakova-ip --quiet --deploy-hook /usr/local/sbin/update-haproxy-cert

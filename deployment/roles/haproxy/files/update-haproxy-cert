@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+target=/etc/haproxy/tls/service.pem
+umask 077
+new=$(mktemp "$target.new.XXXXXX")
+old=$(mktemp "$target.old.XXXXXX")
+trap 'rm -f "$new" "$old"' EXIT
+cp "$target" "$old"
+cat "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" > "$new"
+mv "$new" "$target"
+if ! haproxy -c -f /etc/haproxy/haproxy.cfg || ! systemctl reload haproxy; then
+    mv "$old" "$target"
+    systemctl reload haproxy
+    exit 1
+fi

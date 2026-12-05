@@ -1,0 +1,85 @@
+---
+- name: Install baseline security packages
+  ansible.builtin.apt:
+    name: [unattended-upgrades, openssh-server, ufw, fail2ban]
+    update_cache: true
+    cache_valid_time: 3600
+    state: present
+
+- name: Enable automated security updates
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    mode: '0644'
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+- name: Allow management SSH only from approved source
+  community.general.ufw:
+    rule: allow
+    port: '22'
+    proto: tcp
+    from_ip: "{{ admin_cidr if inventory_hostname in groups['edge'] else gateway_private_ip }}"
+
+- name: Allow public HTTP and HTTPS on HAProxy
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: tcp
+  loop: ['80', '443']
+  when: inventory_hostname in groups['edge']
+
+- name: Allow private HTTP from HAProxy to application
+  community.general.ufw:
+    rule: allow
+    port: '80'
+    proto: tcp
+    from_ip: "{{ gateway_private_ip }}"
+  when: inventory_hostname in groups['apps']
+
+- name: Deny other inbound connections
+  community.general.ufw:
+    direction: incoming
+    policy: deny
+
+- name: Permit outbound connections
+  community.general.ufw:
+    direction: outgoing
+    policy: allow
+
+- name: Enable UFW
+  community.general.ufw:
+    state: enabled
+
+- name: Require keys for SSH and disable root login
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-ushakova.conf
+    mode: '0644'
+    content: |
+      PubkeyAuthentication yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin no
+  notify: Reload ssh
+
+- name: Configure fail2ban SSH protection
+  ansible.builtin.copy:
+    dest: /etc/fail2ban/jail.d/sshd.local
+    mode: '0644'
+    content: |
+      [sshd]
+      enabled = true
+      backend = systemd
+      maxretry = 5
+      findtime = 10m
+      bantime = 1h
+  notify: Restart fail2ban
+
+- name: Start fail2ban
+  ansible.builtin.systemd_service:
+    name: fail2ban
+    enabled: true
+    state: started
+
+- name: Apply SSH and fail2ban configuration
+  ansible.builtin.meta: flush_handlers

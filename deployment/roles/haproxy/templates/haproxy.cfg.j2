@@ -1,0 +1,33 @@
+global
+    user haproxy
+    group haproxy
+    ssl-default-bind-options ssl-min-ver TLSv1.2
+
+defaults
+    mode http
+    timeout connect 3s
+    timeout client 30s
+    timeout server 30s
+    timeout check 4s
+
+frontend public_http
+    bind :80
+    acl acme path_beg /.well-known/acme-challenge/
+    http-request redirect scheme https code 308 unless acme
+    use_backend acme_challenge if acme
+
+frontend public_https
+    bind :443 ssl crt /etc/haproxy/tls/service.pem
+    http-request set-header X-Forwarded-Proto https
+    default_backend application
+
+backend acme_challenge
+    server local 127.0.0.1:8081
+
+backend application
+    balance roundrobin
+    option httpchk GET /health
+    http-check expect status 200
+{% for node in groups['apps'] %}
+    server {{ node }} {{ hostvars[node].ansible_host }}:80 check inter 5s fall 2 rise 2
+{% endfor %}

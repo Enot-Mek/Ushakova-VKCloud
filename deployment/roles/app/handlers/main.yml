@@ -1,0 +1,6 @@
+---
+- name: Restart service board
+  ansible.builtin.systemd_service:
+    name: service-board
+    daemon_reload: true
+    state: restarted

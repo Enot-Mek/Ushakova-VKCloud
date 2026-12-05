@@ -1,0 +1,20 @@
+---
+- name: Configure Ubuntu hosts
+  hosts: all
+  become: true
+  roles:
+    - hardening
+
+- name: Deploy Flask and initialize the shared database
+  hosts: apps
+  become: true
+  vars_files:
+    - vault.yml
+  roles:
+    - app
+
+- name: Configure the public gateway
+  hosts: edge
+  become: true
+  roles:
+    - haproxy

@@ -1,0 +1,12 @@
+.terraform/
+*.tfstate*
+*.tfvars
+*.tfplan
+*.pem
+*.key
+.env
+*openrc*
+*clouds.yaml
+deployment/inventory.json
+deployment/vault.yml
+__pycache__/

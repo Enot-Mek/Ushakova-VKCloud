@@ -1,0 +1,106 @@
+---
+- name: Install gateway packages
+  ansible.builtin.apt:
+    name: [haproxy, openssl, python3, python3-venv, python3-pip, ca-certificates]
+
+- name: Prepare gateway directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    mode: "{{ item.mode }}"
+    state: directory
+  loop:
+    - {path: /etc/haproxy/tls, mode: '0700'}
+    - {path: /var/www/acme/.well-known/acme-challenge, mode: '0755'}
+
+- name: Issue an initial self-signed certificate for the public IP
+  ansible.builtin.shell:
+    cmd: |
+      set -eu
+      umask 077
+      temp_dir=$(mktemp -d)
+      trap 'rm -rf "$temp_dir"' EXIT
+      openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
+        -subj '/CN={{ public_ip }}' -addext 'subjectAltName=IP:{{ public_ip }}' \
+        -keyout "$temp_dir/key" -out "$temp_dir/cert"
+      cat "$temp_dir/cert" "$temp_dir/key" > /etc/haproxy/tls/service.pem
+    creates: /etc/haproxy/tls/service.pem
+
+- name: Install certificate renewal hook
+  ansible.builtin.copy:
+    src: update-haproxy-cert
+    dest: /usr/local/sbin/update-haproxy-cert
+    mode: '0755'
+
+- name: Install ACME challenge service
+  ansible.builtin.copy:
+    src: service-board-acme.service
+    dest: /etc/systemd/system/service-board-acme.service
+    mode: '0644'
+
+- name: Enable the ACME challenge service
+  ansible.builtin.systemd_service:
+    name: service-board-acme
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Install HAProxy configuration
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /etc/haproxy/haproxy.cfg
+    mode: '0644'
+    validate: /usr/sbin/haproxy -c -f %s
+  notify: Reload HAProxy
+
+- name: Enable HAProxy
+  ansible.builtin.systemd_service:
+    name: haproxy
+    enabled: true
+    state: started
+
+- name: Install Certbot with IP certificate support
+  ansible.builtin.pip:
+    name: "certbot>=5.4,<6"
+    virtualenv: /opt/ushakova-certbot
+    virtualenv_command: python3 -m venv
+
+- name: Issue a trusted certificate for the public IP
+  ansible.builtin.command:
+    argv:
+      - /opt/ushakova-certbot/bin/certbot
+      - certonly
+      - --webroot
+      - --webroot-path
+      - /var/www/acme
+      - --non-interactive
+      - --agree-tos
+      - --register-unsafely-without-email
+      - --preferred-profile
+      - shortlived
+      - --ip-address
+      - "{{ public_ip }}"
+      - --cert-name
+      - ushakova-ip
+      - --deploy-hook
+      - /usr/local/sbin/update-haproxy-cert
+    creates: /etc/letsencrypt/live/ushakova-ip/fullchain.pem
+
+- name: Load issued certificate into HAProxy
+  ansible.builtin.command: /usr/local/sbin/update-haproxy-cert
+  environment:
+    RENEWED_LINEAGE: /etc/letsencrypt/live/ushakova-ip
+  changed_when: false
+
+- name: Install automatic renewal units
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: '0644'
+  loop: [ushakova-certbot.service, ushakova-certbot.timer]
+
+- name: Enable the renewal timer
+  ansible.builtin.systemd_service:
+    name: ushakova-certbot.timer
+    daemon_reload: true
+    enabled: true
+    state: started

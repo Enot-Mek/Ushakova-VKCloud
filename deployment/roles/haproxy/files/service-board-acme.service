@@ -1,0 +1,13 @@
+[Unit]
+Description=Local ACME challenge webroot
+
+[Service]
+DynamicUser=true
+ExecStart=/usr/bin/python3 -m http.server 8081 --bind 127.0.0.1 --directory /var/www/acme
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
