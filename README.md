@@ -1,113 +1,125 @@
-# Проект VK Cloud — Ушакова Марина
+# Веб-приложение в VK Cloud — проект Ушаковой Марины
 
-Я подготовила проект для запуска небольшого сайта в VK Cloud. Terraform создаёт серверы, сеть и базу данных. Ansible устанавливает нужные программы и настраивает серверы.
+Цель работы — подготовить сайт, который работает на двух серверах в VK Cloud. Terraform описывает облачные ресурсы: сеть, три виртуальные машины и MySQL 8.0. Ansible описывает настройку этих машин: защиту SSH, запуск приложения и работу HAProxy.
 
-В задании это названо *конвергентной инфраструктурой*: серверы, сеть, база и приложение описаны вместе. В этом README я просто называю всё **проектом**.
+Готовый сайт называется «Доска заметок». Пользователь добавляет заметку, а сайт показывает, какой сервер обработал запрос. Заметки хранятся в общей базе MySQL, поэтому при переходе между серверами они не пропадают.
 
-## Как устроен сайт
+## Как устроен проект
 
 ```mermaid
 flowchart TB
-    visitor["Посетитель сайта"] -->|"HTTPS"| proxy["HAProxy: принимает запросы"]
-    proxy -->|"по очереди"| web1["Сервер приложения 1"]
-    proxy -->|"по очереди"| web2["Сервер приложения 2"]
-    web1 --> db["Общая база MySQL"]
-    web2 --> db
+    client["Пользователь"] -->|"HTTPS"| proxy["HAProxy · зона GZ1"]
+    proxy -->|"HTTP и проверка /health"| app1["Сайт web-a · зона ME1"]
+    proxy -->|"HTTP и проверка /health"| app2["Сайт web-b · зона MS1"]
+    app1 -->|"MySQL 3306"| db["Общая база MySQL 8.0"]
+    app2 -->|"MySQL 3306"| db
 ```
 
-Terraform создаёт три виртуальные машины Ubuntu 22.04: HAProxy в зоне GZ1, сервер приложения `web-a` в ME1 и `web-b` в MS1. MySQL 8.0 создаётся отдельно как облачная база данных. У HAProxy есть публичный IP. Оба сервера приложения и база используют частные адреса.
-
-Приложение «Доска заметок» показывает, какой из двух серверов обработал запрос. Заметки хранятся в одной базе, поэтому они видны при переключении между серверами. HAProxy проверяет адрес `/health`: если один сервер приложения не отвечает, запросы идут на другой.
-
-## Что находится в репозитории
-
-| Папка или файл | Для чего нужен |
-| --- | --- |
-| `infra/` | Terraform создаёт три ВМ, сеть, правила доступа, MySQL, базу и пользователя |
-| `service/` | Код сайта, страница с заметками и список библиотек Python |
-| `deployment/site.yml` | Главный файл для запуска Ansible |
-| `deployment/roles/hardening/` | Защита SSH, UFW и fail2ban |
-| `deployment/roles/app/` | Загрузка исходного Flask-проекта, установка нашего сайта и запуск службы |
-| `deployment/roles/haproxy/` | Балансировка, проверка серверов и HTTPS |
-| `deployment/make_inventory.py` | Получает адреса серверов из результатов Terraform |
-
-Роль приложения клонирует закреплённую версию [simple-webapp-flask](https://github.com/mmumshad/simple-webapp-flask), а затем помещает на сервер мои файлы из `service/`. Приложение запускается через Gunicorn и подключается к MySQL.
-
-## Доступ между серверами
-
-| Откуда | Куда | Разрешённый порт |
+| Сервер | Частный адрес | Задача |
 | --- | --- | --- |
-| Посетители | HAProxy | 80, 443 |
-| Администратор со своего IP | HAProxy | 22 |
-| HAProxy | Два сервера приложения | 22, 80 |
-| Два сервера приложения | MySQL | 3306 |
+| HAProxy | `10.67.30.10` | Принимает запросы и распределяет их между двумя серверами сайта |
+| web-a | `10.67.30.21` | Запускает Flask-приложение |
+| web-b | `10.67.30.22` | Запускает такую же копию приложения |
+| MySQL 8.0 | Адрес назначает VK Cloud | Хранит заметки в общей базе `service_board` |
 
-Правила задаются в Terraform и дополнительно на ВМ через UFW. Вход по SSH с паролем отключён: используются ключи. Fail2ban блокирует повторные неудачные попытки входа.
+Публичный IP получает только HAProxy. Оба сервера приложения и база работают в частной сети. Если один из серверов сайта перестаёт отвечать, HAProxy направляет запросы на второй. В проекте по одному HAProxy и экземпляру MySQL: отказ любого из них остановит весь сайт.
 
-## Как запустить
+## Что сделано в репозитории
 
-Для запуска нужны работающий проект VK Cloud с доступным балансом, Linux-компьютер с Terraform, Ansible и SSH, а также ключ SSH. Создание трёх ВМ и MySQL расходует деньги на облачном счёте.
+| Путь | Что там находится |
+| --- | --- |
+| `infra/` | Terraform для трёх ВМ в разных зонах, сети, правил доступа, MySQL, базы и пользователя |
+| `service/` | Мой код сайта, HTML-страница с заметками и зависимости Python |
+| `deployment/site.yml` | Основной файл запуска Ansible |
+| `deployment/roles/hardening/` | Настройка SSH по ключам, UFW и fail2ban |
+| `deployment/roles/app/` | Загрузка исходного Flask-проекта, установка моей версии сайта и запуск Gunicorn |
+| `deployment/roles/haproxy/` | Балансировка, проверка серверов, HTTPS и обновление сертификата |
+| `deployment/make_inventory.py` | Создание списка серверов по адресам из Terraform |
 
-1. Скопируйте пример настроек и заполните файл `infra/account.auto.tfvars` своими данными: ID проекта, образом Ubuntu 22.04, типами ВМ и MySQL, публичным SSH-ключом и своим IP с `/32`.
+За основу роли приложения взят [simple-webapp-flask](https://github.com/mmumshad/simple-webapp-flask). Ansible клонирует закреплённую версию этого проекта и устанавливает поверх неё код из папки `service/`. Приложение само создаёт таблицу для заметок при запуске. Terraform отдельно создаёт базу `service_board` и пользователя `board_writer`.
 
-   ```bash
-   cp infra/account.tfvars.example infra/account.auto.tfvars
-   ```
+Доступ между частями проекта ограничен: посетители подключаются к HAProxy по 80 и 443; SSH к нему разрешён только с адреса администратора. HAProxy обращается к серверам сайта по порту 80, а управляющий компьютер подключается к ним по SSH через машину HAProxy. К MySQL по 3306 могут обращаться только два сервера приложения. Эти правила описаны и на уровне сети VK Cloud, и через UFW на виртуальных машинах. Парольный вход по SSH отключён; от перебора ключей и учётных записей защищает fail2ban.
 
-2. Настройте доступ Terraform к VK Cloud через переменные окружения `OS_USERNAME` и `OS_PASSWORD` сервисного пользователя. Установите нужный модуль Ansible и создайте зашифрованный файл для пароля базы:
+## Как развернуть
 
-   ```bash
-   ansible-galaxy collection install -r deployment/requirements.yml
-   ansible-vault create deployment/vault.yml
-   ```
+Для повторения нужен работающий аккаунт VK Cloud с доступным балансом, компьютер с Linux, Terraform, Ansible, Python 3 и SSH-ключ. Облачные виртуальные машины и MySQL являются платными ресурсами.
 
-   Содержимое Vault заполняется по образцу `deployment/vault.yml.example`. Пароль `vault_db_password` должен совпадать с паролем, который будет передан Terraform. Созданный файл `vault.yml` не добавляйте в Git.
+### 1. Подготовить настройки
 
-3. Проверьте конфигурацию и создайте облачные ресурсы:
+Скопируйте пример и заполните `infra/account.auto.tfvars`: ID проекта VK Cloud, образ Ubuntu 22.04, типы ВМ и MySQL, публичный SSH-ключ и свой публичный IP с маской `/32`. Имена типов машин и внешней сети должны существовать в выбранном проекте.
 
-   ```bash
-   read -rsp 'Пароль пользователя MySQL: ' TF_VAR_db_password
-   printf '\n'
-   export TF_VAR_db_password
-   terraform -chdir=infra init
-   terraform -chdir=infra validate
-   terraform -chdir=infra plan
-   terraform -chdir=infra apply
-   unset TF_VAR_db_password
-   ```
+```bash
+cp infra/account.tfvars.example infra/account.auto.tfvars
+ansible-galaxy collection install -r deployment/requirements.yml
+ansible-vault create deployment/vault.yml
+```
 
-   Сначала просмотрите план Terraform. При запуске `apply` на счёте VK Cloud начнут появляться платные ресурсы.
+При создании зашифрованного файла `deployment/vault.yml` задайте в нём `vault_db_password` по образцу `deployment/vault.yml.example`. Укажите длинный случайный пароль. Для Terraform используйте тот же пароль; передавать его нужно через переменную окружения, а не записывать в Git. Данные сервисного пользователя VK Cloud также задаются только локально:
 
-4. Создайте список серверов для Ansible по фактическим адресам из Terraform. Перед подключением проверьте SSH-ключи серверов и загрузите свой закрытый ключ в `ssh-agent`.
+```bash
+read -rp 'Логин VK Cloud: ' OS_USERNAME
+read -rsp 'Пароль VK Cloud: ' OS_PASSWORD
+printf '\n'
+export OS_USERNAME OS_PASSWORD
+```
 
-   ```bash
-   terraform -chdir=infra output -json deployment | python3 deployment/make_inventory.py > deployment/inventory.json
-   ansible-inventory -i deployment/inventory.json --graph
-   ansible-playbook -i deployment/inventory.json deployment/site.yml --ask-vault-pass
-   ```
+### 2. Создать облачные ресурсы
 
-Ansible устанавливает приложение, HAProxy и защиту ОС. Для HAProxy Certbot выпускает сертификат Let's Encrypt на **публичный IP**, даже если своего домена нет. Сначала используется временный сертификат; после проверки через порт 80 он заменяется доверенным. Проверка продления запускается автоматически дважды в день.
+```bash
+read -rsp 'Пароль пользователя MySQL: ' TF_VAR_db_password
+printf '\n'
+export TF_VAR_db_password
+terraform -chdir=infra init
+terraform -chdir=infra fmt -check
+terraform -chdir=infra validate
+terraform -chdir=infra plan -out=deploy.tfplan
+terraform -chdir=infra show deploy.tfplan
+terraform -chdir=infra apply deploy.tfplan
+unset TF_VAR_db_password OS_USERNAME OS_PASSWORD
+```
 
-## Как проверить результат
+Перед `apply` проверьте список создаваемых ресурсов в плане. После применения Terraform выдаст публичный IP HAProxy и частные адреса остальных компонентов.
 
-Подставьте публичный адрес HAProxy вместо `PUBLIC_IP`.
+### 3. Настроить серверы через Ansible
+
+Проверьте отпечатки SSH-ключей созданных серверов и загрузите свой закрытый ключ в `ssh-agent`. Список серверов для Ansible строится из фактического вывода Terraform; к внутренним машинам он подключается через HAProxy.
+
+```bash
+terraform -chdir=infra output -json deployment | python3 deployment/make_inventory.py > deployment/inventory.json
+ansible-inventory -i deployment/inventory.json --graph
+ansible-playbook -i deployment/inventory.json deployment/site.yml --ask-vault-pass
+```
+
+Роль HAProxy настраивает распределение запросов по очереди и проверяет путь `/health` на обоих серверах. Для HTTPS Certbot выпускает сертификат Let's Encrypt на публичный IP HAProxy — отдельный домен не нужен. Таймер проверяет необходимость продления сертификата дважды в день. Порт 80 также используется для подтверждения владения IP при выпуске сертификата.
+
+## Проверка после запуска
+
+Подставьте вместо `PUBLIC_IP` публичный адрес, который выдал Terraform:
 
 ```bash
 curl -I http://PUBLIC_IP/
 curl https://PUBLIC_IP/health
 ```
 
-Первый запрос должен перенаправить на HTTPS, второй — сообщить, что сайт и база доступны. Откройте `https://PUBLIC_IP/`, добавьте заметку и обновите страницу несколько раз: надпись с сервером должна меняться, а заметка сохраняться. Для проверки переключения остановите службу `service-board` на одном сервере приложения, повторите запросы и запустите службу обратно.
+| Действие | Ожидаемый результат |
+| --- | --- |
+| Открыть `http://PUBLIC_IP/` | Перенаправление на HTTPS |
+| Открыть `https://PUBLIC_IP/health` | Ответ `status: ok`, если сайт и MySQL работают |
+| Несколько раз открыть `https://PUBLIC_IP/` | Запросы обрабатывают оба сервера сайта |
+| Добавить заметку и обновить страницу | Заметка остаётся в общей MySQL |
+| Остановить приложение на одном сервере | Второй сервер продолжает отвечать |
 
-## Что проверено и что осталось
+После проверки остановленную службу `service-board` нужно снова запустить.
 
-**В репозитории есть исходники для всех пунктов задания.** Я проверила синтаксис Python, а также `terraform fmt -check` и `terraform validate`. В репозитории нет действующих паролей, ключей, реального файла Vault и Terraform state.
+## Хранение паролей и состояние проверки
 
-**Развёртывание в VK Cloud пока не выполнялось.** Поэтому созданные ВМ, доступность MySQL, работа Ansible, выпуск сертификата и переключение между серверами ещё нужно проверить после `terraform apply` и `ansible-playbook`. Также здесь только один HAProxy и один экземпляр MySQL: отказ любого из них остановит весь сайт.
+В Git нет настоящих паролей, закрытых SSH-ключей, файла `deployment/vault.yml` и состояния Terraform. Пароль приложения задаётся через зашифрованный Ansible Vault; на сервере Ansible создаёт файл настроек с доступом только для администратора ОС. Terraform state может содержать пароль базы, поэтому его нельзя публиковать.
+
+Исходный код и файлы настройки подготовлены. Локально проверены синтаксис Python и конфигурация Terraform командами `terraform fmt -check` и `terraform validate`. Команды и результаты в разделе выше описывают **проверку после запуска**: в VK Cloud этот вариант пока не развёрнут, поэтому работа сайта, сертификата и переключения серверов в облаке ещё не подтверждена.
 
 ## Источники
 
-- [VK Cloud: провайдер Terraform](https://registry.terraform.io/providers/vk-cs/vkcs/latest/docs)
-- [Ansible](https://docs.ansible.com/projects/ansible/latest/)
+- [Документация провайдера VK Cloud для Terraform](https://registry.terraform.io/providers/vk-cs/vkcs/latest/docs)
+- [Документация Ansible](https://docs.ansible.com/projects/ansible/latest/)
 - [Исходное Flask-приложение](https://github.com/mmumshad/simple-webapp-flask/tree/9cbf47d743437b09750fcb16548a382d2a3e37c1)
 - [Let's Encrypt: сертификаты для IP](https://letsencrypt.org/2026/03/11/shorter-certs-certbot/)
